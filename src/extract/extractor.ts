@@ -69,7 +69,24 @@ export interface ExtractFileArgs {
   /** Context window size used for the request (Ollama num_ctx). The
    *  extraction prompt is sized so vocabulary + content fit into it. */
   numCtx?: number;
+  /** Called while a chunk is being extracted so callers can show live
+   *  progress (chunk index and streamed characters). */
+  onProgress?: (progress: {
+    chunk: number;
+    chunks: number;
+    receivedChars: number;
+  }) => void;
 }
+
+/**
+ * Short system message for extraction. The detailed rules and the JSON schema
+ * live in the user prompt (prompts.ts); this message only keeps the system
+ * instructions aligned with it (JSON only, no markdown, no thinking).
+ */
+export const EXTRACTION_SYSTEM_PROMPT =
+  "Gib ausschließlich ein gültiges JSON-Objekt nach dem Schema im Nutzerprompt aus. " +
+  "Kein Text davor oder danach, keine Markdown-Blöcke, keine Kommentare, keine Denkschritte. " +
+  "Übernimm Namen, Fachbegriffe und Zitate unverändert aus dem Dokument und erfinde nichts hinzu.";
 
 /** Conservative characters-per-token estimate for German markdown text. */
 const CHARS_PER_TOKEN_ESTIMATE = 2.5;
@@ -329,12 +346,13 @@ export async function extractFile(
   // Ollama rejects larger prompts with HTTP 400 ("prompt is longer than
   // the context length"). Before this guard the 300-entry vocabulary plus
   // an 8000-char chunk easily exceeded the default 8192 tokens.
-  const templateOverhead = buildExtractionPrompt({
-    vocabulary: "",
-    sourcePath: args.file.path,
-    content: "",
-    outputLanguage,
-  }).length;
+  const templateOverhead =
+    buildExtractionPrompt({
+      vocabulary: "",
+      sourcePath: args.file.path,
+      content: "",
+      outputLanguage,
+    }).length + EXTRACTION_SYSTEM_PROMPT.length;
   const numCtx = args.numCtx && args.numCtx > 0 ? args.numCtx : 8192;
   const maxPromptChars = Math.floor(numCtx * CHARS_PER_TOKEN_ESTIMATE);
   const availableChars = Math.max(
@@ -372,7 +390,29 @@ export async function extractFile(
 
   const successful: ParsedExtraction[] = [];
 
-  const processChunk = async (text: string, depth: number): Promise<void> => {
+  // Throttle progress callbacks: local models stream slowly, cloud models
+  // stream fast — at most one update every 500 ms is enough for the UI.
+  let lastProgressAt = 0;
+  const reportProgress = (
+    chunk: number,
+    chunks: number,
+    receivedChars: number,
+    force = false,
+  ): void => {
+    if (!args.onProgress) return;
+    const now = Date.now();
+    if (!force && now - lastProgressAt < 500) return;
+    lastProgressAt = now;
+    args.onProgress({ chunk, chunks, receivedChars });
+  };
+
+  const processChunk = async (
+    text: string,
+    depth: number,
+    chunkNo: number,
+    chunkTotal: number,
+  ): Promise<void> => {
+    reportProgress(chunkNo, chunkTotal, 0, true);
     const allowedVocabChars = Math.max(
       0,
       maxPromptChars - templateOverhead - text.length,
@@ -388,10 +428,12 @@ export async function extractFile(
     try {
       for await (const piece of args.provider.complete({
         prompt,
+        system: EXTRACTION_SYSTEM_PROMPT,
         model: args.model,
         signal: args.signal,
       })) {
         raw += piece;
+        reportProgress(chunkNo, chunkTotal, raw.length);
       }
     } catch (e) {
       if (
@@ -401,7 +443,7 @@ export async function extractFile(
       ) {
         const parts = splitForRetry(text);
         for (const part of parts) {
-          await processChunk(part, depth + 1);
+          await processChunk(part, depth + 1, chunkNo, chunkTotal);
         }
         return;
       }
@@ -418,8 +460,8 @@ export async function extractFile(
     mergeParsedIntoKb(parsed, args.kb, args.file.path, generatedBy);
   };
 
-  for (const chunk of chunks) {
-    await processChunk(chunk.text, 0);
+  for (let i = 0; i < chunks.length; i++) {
+    await processChunk(chunks[i].text, 0, i + 1, chunks.length);
   }
 
   const firstParsed = successful[0] ?? null;

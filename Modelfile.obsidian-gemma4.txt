@@ -1,3 +1,10 @@
+# VERALTET / NICHT MEHR VERWENDEN
+# Das Plugin (llm-wiki-german) setzt alle wirksamen Parameter pro Anfrage selbst:
+# temperature, num_ctx, num_predict, repeat_penalty, top_p, top_k, min_p, think: false.
+# Ein eigenes Modelfile wird nicht gebraucht; das Basis-Modell gemma4:e4b-it-qat
+# reicht. Dieses SYSTEM widerspricht dem Extraktions-Prompt (Markdown statt JSON).
+# Nur noch als historische Referenz aufbewahrt.
+
 FROM gemma4:e4b-it-qat
 
 PARAMETER temperature 0.3

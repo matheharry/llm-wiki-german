@@ -54,6 +54,8 @@ describe("extractFile", () => {
     expect(call.prompt).toContain(
       "Die gesamte Ausgabe muss in French erfolgen, unabhängig von der Sprache des Quelltexts.",
     );
+    expect(call.system).toContain("gültiges JSON-Objekt");
+    expect(call.system).toContain("keine Markdown-Blöcke");
   });
 
   it("returns null when the provider yields no JSON", async () => {

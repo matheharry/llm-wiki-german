@@ -39,6 +39,12 @@ describe("OllamaProvider.complete", () => {
     expect(body.stream).toBe(true);
     expect(body.options.temperature).toBe(0.1);
     expect(body.options.num_ctx).toBe(16384);
+    expect(body.options.num_predict).toBe(4096);
+    expect(body.options.repeat_penalty).toBe(1.0);
+    expect(body.options.top_p).toBe(0.9);
+    expect(body.options.top_k).toBe(40);
+    expect(body.options.min_p).toBe(0.05);
+    expect(body.think).toBe(false);
   });
 
   it("handles NDJSON lines split across chunks", async () => {

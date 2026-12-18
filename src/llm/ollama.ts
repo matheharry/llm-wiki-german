@@ -156,9 +156,17 @@ export class OllamaProvider implements LLMProvider {
       model: opts.model,
       messages,
       stream: true,
+      // Gemma 4 emits thinking traces by default; only this request field
+      // reliably turns them off (a Modelfile SYSTEM line does not).
+      think: false,
       options: {
         temperature: opts.temperature ?? 0.1,
         num_ctx: opts.numCtx ?? this.defaultNumCtx,
+        num_predict: 4096,
+        repeat_penalty: 1.0,
+        top_p: 0.9,
+        top_k: 40,
+        min_p: 0.05,
       },
     });
     const fetchImpl = this.fetchImpl;
