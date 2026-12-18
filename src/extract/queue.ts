@@ -35,6 +35,8 @@ export interface RunExtractionArgs {
   chunkOverlapChars?: number;
   /** Language to request for extracted summaries/facts/definitions. */
   outputLanguage?: string;
+  /** Context window size used to size extraction prompts (Ollama num_ctx). */
+  numCtx?: number;
   /** Cancellation signal. If it fires, the queue exits cleanly at the next
    *  file boundary. */
   signal?: AbortSignal;
@@ -165,6 +167,7 @@ export async function runExtraction(
           file,
           model,
           outputLanguage: args.outputLanguage,
+          numCtx: args.numCtx,
           signal: args.signal,
           charLimit,
           chunkingEnabled: args.chunkingEnabled,

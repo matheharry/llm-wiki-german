@@ -5,7 +5,7 @@ import type {
   SourceOrigin,
 } from "../core/types.js";
 import { exportVocabulary } from "../core/vocabulary.js";
-import type { LLMProvider } from "../llm/provider.js";
+import { LLMHttpError, type LLMProvider } from "../llm/provider.js";
 import { DEFAULT_CHAR_LIMIT } from "./defaults.js";
 import { splitIntoChunks, type Chunk } from "./chunker.js";
 import { buildExtractionPrompt } from "./prompts.js";
@@ -66,6 +66,63 @@ export interface ExtractFileArgs {
   /** Overlap characters repeated at the start of each chunk (except the
    *  first). Defaults to DEFAULT_CHUNK_OVERLAP_CHARS. */
   chunkOverlapChars?: number;
+  /** Context window size used for the request (Ollama num_ctx). The
+   *  extraction prompt is sized so vocabulary + content fit into it. */
+  numCtx?: number;
+}
+
+/** Conservative characters-per-token estimate for German markdown text. */
+const CHARS_PER_TOKEN_ESTIMATE = 2.5;
+/** Vocabulary characters we always keep when fitting the prompt. */
+const MIN_VOCAB_CHARS = 1200;
+/** Do not split a chunk further below this many characters on retry. */
+const MIN_CONTENT_CHARS = 500;
+/** Maximum recursion depth when retrying an over-long prompt. */
+const MAX_CONTEXT_SPLIT_DEPTH = 4;
+
+/** Trim a vocabulary string to at most `maxChars`, keeping whole lines. */
+function trimVocabulary(vocab: string, maxChars: number): string {
+  if (vocab.length <= maxChars) return vocab;
+  if (maxChars <= 0) return "";
+  const marker = "[weitere Vokabel-Einträge gekürzt]";
+  const kept: string[] = [];
+  let used = marker.length + 1;
+  for (const line of vocab.split("\n")) {
+    const cost = line.length + 1;
+    if (used + cost > maxChars) break;
+    kept.push(line);
+    used += cost;
+  }
+  kept.push(marker);
+  return kept.join("\n");
+}
+
+/** Does this error mean the prompt exceeded the model's context window? */
+function isContextLengthError(e: unknown): boolean {
+  if (!(e instanceof LLMHttpError)) return false;
+  if (e.status !== 400) return false;
+  return /context|prompt.*(long|length)|too long/i.test(e.message);
+}
+
+/** Split a chunk in half for a context-overflow retry. */
+function splitForRetry(text: string): string[] {
+  const hardSplit = (): string[] => {
+    const mid = Math.floor(text.length / 2);
+    return [text.slice(0, mid), text.slice(mid)].filter(
+      (s) => s.trim().length > 0,
+    );
+  };
+  if (text.length <= MIN_CONTENT_CHARS * 2) return hardSplit();
+  const chunks = splitIntoChunks(text, {
+    chunkSize: Math.floor(text.length / 2),
+    overlapChars: 0,
+    maxChunks: 4,
+  });
+  const parts = chunks.map((c) => c.text).filter((s) => s.trim().length > 0);
+  if (parts.length <= 1 || parts.some((p) => p.length >= text.length)) {
+    return hardSplit();
+  }
+  return parts;
 }
 
 /** Truncate a diagnostic preview for error messages. */
@@ -266,58 +323,107 @@ export async function extractFile(
   const chunkingEnabled = args.chunkingEnabled !== false;
   const vocabulary = args.vocabulary ?? exportVocabulary(args.kb);
   const generatedBy = args.model ? `${args.model}` : "llm-wiki-german/1.1.0c";
+  const outputLanguage = args.outputLanguage ?? "English";
+
+  // Size requests so template + vocabulary + content fit into num_ctx.
+  // Ollama rejects larger prompts with HTTP 400 ("prompt is longer than
+  // the context length"). Before this guard the 300-entry vocabulary plus
+  // an 8000-char chunk easily exceeded the default 8192 tokens.
+  const templateOverhead = buildExtractionPrompt({
+    vocabulary: "",
+    sourcePath: args.file.path,
+    content: "",
+    outputLanguage,
+  }).length;
+  const numCtx = args.numCtx && args.numCtx > 0 ? args.numCtx : 8192;
+  const maxPromptChars = Math.floor(numCtx * CHARS_PER_TOKEN_ESTIMATE);
+  const availableChars = Math.max(
+    MIN_CONTENT_CHARS + MIN_VOCAB_CHARS,
+    maxPromptChars - templateOverhead,
+  );
+  const minVocabBudget = Math.min(
+    MIN_VOCAB_CHARS,
+    Math.floor(availableChars / 3),
+  );
+  const effectiveLimit = Math.max(
+    MIN_CONTENT_CHARS,
+    Math.min(limit, availableChars - minVocabBudget),
+  );
 
   // Clean base64 blobs and condense long code blocks *before* chunking so the
   // chunks contain only meaningful text. Truncation happens only when chunking
   // is disabled (legacy behaviour).
   const cleaned = stripBase64Images(rawContent);
   const condensed = condenseCodeBlocks(cleaned);
-  const content =
-    chunkingEnabled ? condensed : truncateAtBoundary(condensed, limit);
+  const content = chunkingEnabled
+    ? condensed
+    : truncateAtBoundary(condensed, effectiveLimit);
 
   // Determine the chunks to process. A single chunk is used when the content
   // fits within the limit or chunking is disabled.
   const chunks: Chunk[] =
-    chunkingEnabled && content.length > limit
+    chunkingEnabled && content.length > effectiveLimit
       ? splitIntoChunks(content, {
-          chunkSize: limit,
+          chunkSize: effectiveLimit,
           overlapChars: args.chunkOverlapChars,
           maxChunks: args.maxChunks,
         })
       : [{ index: 1, text: content, startOffset: 0 }];
 
-  let firstParsed: ParsedExtraction | null = null;
-  let anySuccess = false;
+  const successful: ParsedExtraction[] = [];
 
-  for (const chunk of chunks) {
+  const processChunk = async (text: string, depth: number): Promise<void> => {
+    const allowedVocabChars = Math.max(
+      0,
+      maxPromptChars - templateOverhead - text.length,
+    );
     const prompt = buildExtractionPrompt({
-      vocabulary,
+      vocabulary: trimVocabulary(vocabulary, allowedVocabChars),
       sourcePath: args.file.path,
-      content: chunk.text,
-      outputLanguage: args.outputLanguage ?? "English",
+      content: text,
+      outputLanguage,
     });
 
     let raw = "";
-    for await (const piece of args.provider.complete({
-      prompt,
-      model: args.model,
-      signal: args.signal,
-    })) {
-      raw += piece;
+    try {
+      for await (const piece of args.provider.complete({
+        prompt,
+        model: args.model,
+        signal: args.signal,
+      })) {
+        raw += piece;
+      }
+    } catch (e) {
+      if (
+        isContextLengthError(e) &&
+        text.length > MIN_CONTENT_CHARS &&
+        depth < MAX_CONTEXT_SPLIT_DEPTH
+      ) {
+        const parts = splitForRetry(text);
+        for (const part of parts) {
+          await processChunk(part, depth + 1);
+        }
+        return;
+      }
+      throw e;
     }
 
     const parsed = parseExtraction(raw);
     if (!parsed) {
       args.onParseError?.(raw);
-      continue; // skip this chunk; keep successful ones
+      return; // skip this chunk; keep successful ones
     }
 
-    if (!firstParsed) firstParsed = parsed;
+    successful.push(parsed);
     mergeParsedIntoKb(parsed, args.kb, args.file.path, generatedBy);
-    anySuccess = true;
+  };
+
+  for (const chunk of chunks) {
+    await processChunk(chunk.text, 0);
   }
 
-  if (!anySuccess || !firstParsed) {
+  const firstParsed = successful[0] ?? null;
+  if (!firstParsed) {
     return null; // no usable extraction from any chunk
   }
 

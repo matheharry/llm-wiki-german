@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { KnowledgeBase } from "../../src/core/kb.js";
 import { extractFile, previewRawResponse } from "../../src/extract/extractor.js";
 import { MockLLMProvider } from "../helpers/mock-llm-provider.js";
+import { LLMHttpError, type CompletionOptions, type EmbedOptions, type LLMProvider } from "../../src/llm/provider.js";
 
 const HAPPY_JSON = `{
   "source_summary": "About Alan Watts.",
@@ -239,6 +240,91 @@ describe("extractFile", () => {
     expect(result).not.toBeNull();
     expect(kb.getEntity("Alan Watts")).toBeDefined();
     expect(kb.isProcessed("partial.md")).toBe(true);
+  });
+
+  it("splits the prompt and retries when Ollama rejects it as too long", async () => {
+    const kb = new KnowledgeBase();
+    let calls = 0;
+    const provider: LLMProvider = {
+      async *complete(_opts: CompletionOptions): AsyncIterable<string> {
+        calls++;
+        if (calls === 1) {
+          throw new LLMHttpError(
+            "Ollama returned 400: the prompt is longer than the context length",
+            400,
+          );
+        }
+        yield HAPPY_JSON;
+      },
+      embed(_opts: EmbedOptions): Promise<number[]> {
+        return Promise.resolve([]);
+      },
+      ping(): Promise<boolean> {
+        return Promise.resolve(true);
+      },
+      showModel(): Promise<{ contextLength: number | null }> {
+        return Promise.resolve({ contextLength: 8192 });
+      },
+    };
+
+    const result = await extractFile({
+      provider,
+      kb,
+      file: {
+        path: "retry.md",
+        content: "Alan Watts wrote about Zen. ".repeat(20),
+        mtime: 9,
+        contentHash: "retry-hash",
+        origin: "user-note",
+      },
+      model: "gemma4:e4b-it-qat",
+      charLimit: 2000,
+      numCtx: 8192,
+    });
+
+    expect(result).not.toBeNull();
+    expect(calls).toBeGreaterThanOrEqual(3);
+    expect(kb.getEntity("Alan Watts")).toBeDefined();
+    expect(kb.isProcessed("retry.md")).toBe(true);
+  });
+
+  it("trims the vocabulary so the prompt stays within numCtx", async () => {
+    const kb = new KnowledgeBase();
+    for (let i = 0; i < 300; i++) {
+      kb.addEntity({
+        name: `Entität ${i}`,
+        type: "other",
+        aliases: [],
+        facts: ["fact"],
+        source: "s.md",
+        generatedBy: "test",
+      });
+    }
+    for (let i = 0; i < 300; i++) {
+      kb.addConcept({
+        name: `Konzept ${i}`,
+        definition: "Definition ".repeat(20),
+        related: [],
+        source: "s.md",
+        generatedBy: "test",
+      });
+    }
+    const provider = new MockLLMProvider([HAPPY_JSON]);
+    await extractFile({
+      provider,
+      kb,
+      file: {
+        path: "fit.md",
+        content: "Alan Watts wrote about Zen. ".repeat(200),
+        mtime: 10,
+        contentHash: "fit-hash",
+        origin: "user-note",
+      },
+      model: "gemma4:e4b-it-qat",
+      charLimit: 8000,
+      numCtx: 8192,
+    });
+    expect(provider.calls[0].prompt.length).toBeLessThanOrEqual(8192 * 2.5);
   });
 
   it("uses single LLM call when chunking disabled and content exceeds limit (legacy truncate)", async () => {

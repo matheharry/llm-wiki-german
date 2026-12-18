@@ -795,6 +795,10 @@ export default class LlmWikiPlugin extends Plugin {
         files,
         model: this.activeModel,
         outputLanguage: this.extractionOutputLanguage,
+        numCtx:
+          this.settings.providerType === "llama-cpp"
+            ? this.settings.llamaCppNumCtx
+            : this.settings.ollamaNumCtx,
         saveKB: saveCallback,
         emitter: this.progress,
         checkpointEvery: 5,
@@ -1011,6 +1015,10 @@ export default class LlmWikiPlugin extends Plugin {
         },
         model: this.activeModel,
         outputLanguage: this.extractionOutputLanguage,
+        numCtx:
+          this.settings.providerType === "llama-cpp"
+            ? this.settings.llamaCppNumCtx
+            : this.settings.ollamaNumCtx,
         signal: this.abortController.signal,
         charLimit: this.settings.extractionCharLimit,
         chunkingEnabled: this.settings.extractionChunkingEnabled,

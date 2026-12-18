@@ -183,10 +183,25 @@ export class OllamaProvider implements LLMProvider {
       }
 
       if (!response.ok) {
-        throw new LLMHttpError(
-          `Ollama returned ${response.status}`,
-          response.status,
-        );
+        let detail = "";
+        try {
+          detail = (await response.text()).trim();
+        } catch {
+          /* ignore body read errors */
+        }
+        if (detail) {
+          try {
+            const parsed = JSON.parse(detail) as { error?: unknown };
+            if (typeof parsed.error === "string") detail = parsed.error;
+          } catch {
+            /* keep raw body */
+          }
+          detail = detail.replace(/\s+/g, " ").slice(0, 300);
+        }
+        const message = detail
+          ? `Ollama returned ${response.status}: ${detail}`
+          : `Ollama returned ${response.status}`;
+        throw new LLMHttpError(message, response.status);
       }
       if (!response.body) {
         throw new LLMProtocolError("Ollama response had no body");

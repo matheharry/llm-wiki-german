@@ -140,4 +140,30 @@ describe("OllamaProvider.complete", () => {
       }
     }).rejects.toMatchObject({ name: "LLMHttpError", status: 500 });
   });
+
+  it("includes Ollama's error message from the response body", async () => {
+    const mock = createMockFetch([
+      {
+        status: 400,
+        body: JSON.stringify({
+          error: "the prompt is longer than the context length",
+        }),
+      },
+    ]);
+    globalThis.fetch = mock.fetch;
+
+    const provider = new OllamaProvider({});
+    await expect(async () => {
+      for await (const _ of provider.complete({
+        prompt: "x",
+        model: "gemma4:e4b-it-qat",
+      })) {
+        void _;
+      }
+    }).rejects.toMatchObject({
+      name: "LLMHttpError",
+      status: 400,
+      message: "Ollama returned 400: the prompt is longer than the context length",
+    });
+  });
 });
