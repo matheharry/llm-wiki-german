@@ -179,6 +179,16 @@ export async function runExtraction(
           onParseError: (raw) => {
             parseErrorRaw = raw;
           },
+          onProgress: (p) => {
+            emitter.emit("file-progress", {
+              path: file.path,
+              index,
+              total,
+              chunk: p.chunk,
+              chunks: p.chunks,
+              receivedChars: p.receivedChars,
+            });
+          },
         });
 
         if (result) {

@@ -13,6 +13,8 @@ export type StatusBarState =
 			elapsedMs: number;
 			/** Number of files skipped via hash/mtime check (no LLM call). */
 			skipped?: number;
+			/** Chunk currently being extracted, when a file is in progress. */
+			chunk?: { current: number; total: number };
 	  }
 	| {
 			state: "deduplicating";
@@ -20,6 +22,15 @@ export type StatusBarState =
 			total: number;
 	  }
 	| { state: "error"; message: string };
+
+/** Formats an elapsed duration compactly: "42s", "3m 7s", "1h 5m". */
+export function formatElapsed(elapsedMs: number): string {
+	const sec = Math.max(0, Math.floor(elapsedMs / 1000));
+	if (sec < 60) return `${sec}s`;
+	const min = Math.floor(sec / 60);
+	if (min < 60) return `${min}m ${sec % 60}s`;
+	return `${Math.floor(min / 60)}h ${min % 60}m`;
+}
 
 /**
  * Estimates remaining time for an indexing run.
@@ -63,7 +74,15 @@ export function formatIndexingLabel(state: StatusBarState): string {
 				state.total,
 				state.skipped ?? 0,
 			);
-			return `Indizierung ${state.processed}/${state.total} · ${eta}`;
+			const parts = [
+				`Indizierung ${state.processed}/${state.total}`,
+				formatElapsed(state.elapsedMs),
+			];
+			if (state.chunk && state.chunk.total > 1) {
+				parts.push(`Chunk ${state.chunk.current}/${state.chunk.total}`);
+			}
+			parts.push(eta);
+			return parts.join(" · ");
 		}
 		case "deduplicating":
 			return `Deduplizierung ${state.done}/${state.total}`;

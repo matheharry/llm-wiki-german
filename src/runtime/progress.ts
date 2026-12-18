@@ -22,6 +22,17 @@ export interface ProgressEventMap {
     reason: string;
   };
   "file-skipped": { path: string; index: number; total: number; reason: string };
+  "file-progress": {
+    path: string;
+    index: number;
+    total: number;
+    /** 1-based chunk currently being extracted. */
+    chunk: number;
+    /** Total chunks for this file. */
+    chunks: number;
+    /** Characters received from the LLM for the current chunk so far. */
+    receivedChars: number;
+  };
   checkpoint: { processed: number; total: number };
   "batch-completed": {
     processed: number;

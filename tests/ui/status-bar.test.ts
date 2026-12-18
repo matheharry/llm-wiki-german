@@ -74,8 +74,8 @@ describe("StatusBarWidget", () => {
 		});
 
 		// After only skips, the widget should show "Berechnung läuft…".
-		expect(el.texts.at(-1)).toBe(
-			"Indizierung 5/100 · Berechnung läuft…",
+		expect(el.texts.at(-1)).toMatch(
+			/^Indizierung 5\/100 · \d+s · Berechnung läuft…$/,
 		);
 
 		// Now simulate 1 real extraction taking 5 s.
@@ -91,6 +91,39 @@ describe("StatusBarWidget", () => {
 
 		// Progress label should reflect 6/100 (5 skipped + 1 completed).
 		expect(el.texts.at(-1)).toMatch(/Indizierung 6\/100/);
+	});
+
+	it("shows chunk progress while a file is being extracted", () => {
+		const el = fakeEl();
+		const emitter = new ProgressEmitter();
+		new StatusBarWidget(el, emitter);
+		emitter.emit("batch-started", { total: 10 });
+		emitter.emit("file-started", { path: "a.md", index: 1, total: 10 });
+		emitter.emit("file-progress", {
+			path: "a.md",
+			index: 1,
+			total: 10,
+			chunk: 2,
+			chunks: 4,
+			receivedChars: 120,
+		});
+		expect(el.texts.at(-1)).toMatch(/Chunk 2\/4/);
+		emitter.emit("file-completed", {
+			path: "a.md",
+			index: 1,
+			total: 10,
+			entitiesAdded: 1,
+			conceptsAdded: 1,
+		});
+		expect(el.texts.at(-1)).not.toMatch(/Chunk/);
+		emitter.emit("batch-completed", {
+			processed: 1,
+			succeeded: 1,
+			failed: 0,
+			skipped: 0,
+			total: 10,
+			elapsedMs: 100,
+		});
 	});
 
 	it("returns to idle after batch-completed", () => {

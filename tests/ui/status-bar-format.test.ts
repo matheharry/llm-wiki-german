@@ -1,5 +1,18 @@
 import { describe, it, expect } from "vitest";
-import { formatEta, formatIndexingLabel } from "../../src/ui/status-bar-format.js";
+import {
+	formatElapsed,
+	formatEta,
+	formatIndexingLabel,
+} from "../../src/ui/status-bar-format.js";
+
+describe("formatElapsed", () => {
+	it("formats seconds, minutes and hours", () => {
+		expect(formatElapsed(0)).toBe("0s");
+		expect(formatElapsed(42_000)).toBe("42s");
+		expect(formatElapsed(187_000)).toBe("3m 7s");
+		expect(formatElapsed(3_900_000)).toBe("1h 5m");
+	});
+});
 
 describe("formatEta", () => {
 	it("returns 'Berechnung läuft…' until 1 file has completed", () => {
@@ -67,7 +80,7 @@ describe("formatIndexingLabel", () => {
 				total: 10,
 				elapsedMs: 3_000,
 			}),
-		).toBe("Indizierung 3/10 · ~7s verbleibend");
+		).toBe("Indizierung 3/10 · 3s · ~7s verbleibend");
 	});
 
 	it("composes the indexing-state label while estimating", () => {
@@ -78,7 +91,7 @@ describe("formatIndexingLabel", () => {
 				total: 10,
 				elapsedMs: 0,
 			}),
-		).toBe("Indizierung 0/10 · Berechnung läuft…");
+		).toBe("Indizierung 0/10 · 0s · Berechnung läuft…");
 	});
 
 	it("shows a correct ETA when many files are skipped (resumed run)", () => {
@@ -92,7 +105,7 @@ describe("formatIndexingLabel", () => {
 				elapsedMs: 5_050,
 				skipped: 50,
 			}),
-		).toBe("Indizierung 51/100 · ~4m verbleibend");
+		).toBe("Indizierung 51/100 · 5s · ~4m verbleibend");
 	});
 
 	it("shows 'Berechnung läuft…' when only skips have happened", () => {
@@ -104,7 +117,31 @@ describe("formatIndexingLabel", () => {
 				elapsedMs: 50,
 				skipped: 50,
 			}),
-		).toBe("Indizierung 50/100 · Berechnung läuft…");
+		).toBe("Indizierung 50/100 · 0s · Berechnung läuft…");
+	});
+
+	it("shows the current chunk while a multi-chunk file is running", () => {
+		expect(
+			formatIndexingLabel({
+				state: "indexing",
+				processed: 2,
+				total: 10,
+				elapsedMs: 65_000,
+				chunk: { current: 2, total: 5 },
+			}),
+		).toBe("Indizierung 2/10 · 1m 5s · Chunk 2/5 · ~4m verbleibend");
+	});
+
+	it("hides the chunk part for single-chunk files", () => {
+		expect(
+			formatIndexingLabel({
+				state: "indexing",
+				processed: 0,
+				total: 10,
+				elapsedMs: 1_000,
+				chunk: { current: 1, total: 1 },
+			}),
+		).toBe("Indizierung 0/10 · 1s · Berechnung läuft…");
 	});
 
 	it("composes the error-state label", () => {
