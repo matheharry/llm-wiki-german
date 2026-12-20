@@ -73,6 +73,13 @@ const STRONG_CONCEPT_HINTS: RegExp[] = [
   /(?:ein|eine)\s+(?:fach)?(?:begriff|konzept)\b/i,
   /ist ein (?:begriff|konzept|fachbegriff|gesetz|regel|größe|maßeinheit)\b/i,
   /ist (?:die|das) (?:maximale|bezeichnung|struktur|operation|funktion|eigenschaft|größe)\b/i,
+  // Abstrakte Einordnung: "ist ein Format", "ist eine Methode", "ist ein
+  // Phänomen" usw. beschreiben einen Begriff, kein konkretes Geraet.
+  // Verwendungs-Verben wie "dient" oder "wird verwendet" zaehlen bewusst
+  // NICHT als Signal: sie beschreiben auch Geraete und Softwareprodukte.
+  /\bist\s+(?:ein|eine|die|der|das)\s+(?:[\wÄÖÜäöüß(),'’-]+\s+){0,2}[\w-]*(?:phänomen|prozess|verfahren|methode|technik|prinzip|effekt|regel|gesetz|strategie|ansatz|konzept|begriff|format|skala|modell|fach|gebiet|kurs|leitfaden|sprache|technologie|framework|bibliothek|funktion|struktur|einheit|maß|größe|zusammenhang)\b/i,
+  // Einordnung durch den Text: "wird als ... bezeichnet/genannt/beschrieben".
+  /\bwird\s+als\s+.{0,80}\b(?:genannt|beschrieben|bezeichnet)\b/i,
   // Fuellhinweise des Extractors — sie belegen KEINEN Objektcharakter.
   /als tag im dokument/i,
   /ist ein zentrales thema des dokuments/i,
@@ -85,7 +92,9 @@ const STRONG_CONCEPT_HINTS: RegExp[] = [
  * Entity — auch wenn der Konzept-Eintrag parallel existiert.
  */
 const STRONG_OBJECT_HINTS: RegExp[] = [
-  /ist ein (?:werkzeug|programm|system|dienst|gerät|board|modul|sensor|messgerät|mikrocontroller)\b/i,
+  // Auch Komposita wie "Windmessgerät" und Produktnamen mit mehreren
+  // Woertern vor dem Objektnomen ("Personal Knowledge Management System").
+  /\bist\s+(?:ein|eine)\s+(?:[\wÄÖÜäöüß(),'’-]+\s+){0,7}\w*(?:werkzeug|programm|system|dienst|gerät|board|modul|sensor|messgerät|mikrocontroller|computer|plattform|spiegel|motor|kabel|client|plugin|software|anwendung|hardware|tool)\b/i,
   /ein werkzeug\b/i,
   /ist (?:die|das) (?:plattform|system|tool|hardware)\b/i,
   /bezeichnet den (?:dienst|service)\b/i,
@@ -93,6 +102,19 @@ const STRONG_OBJECT_HINTS: RegExp[] = [
   /\bist ein (?:klein|kleiner|großer|grosser)\b/i,
   /basiert auf\b/i,
 ];
+
+/**
+ * Entity-Typen, die nie in ein Konzept migriert werden: Personen,
+ * Organisationen, Orte, Ereignisse, Buecher und Artikel bleiben Entities.
+ */
+const PROTECTED_ENTITY_TYPES = new Set([
+  "person",
+  "org",
+  "place",
+  "event",
+  "book",
+  "article",
+]);
 
 /**
  * Bewertet, ob ein Entity-Eintrag fachlich ein Begriff ist.
@@ -103,9 +125,21 @@ const STRONG_OBJECT_HINTS: RegExp[] = [
  * als ein verlorenes Werkzeug.
  */
 export function looksLikeConcept(text: string): boolean {
-  if (STRONG_CONCEPT_HINTS.some((re) => re.test(text))) return true;
+  // Starke Objekt-Signale haben Vorrang: ein Satz mit "dient als ..." macht
+  // ein beschriebenes Geraet nicht zum Begriff.
   if (STRONG_OBJECT_HINTS.some((re) => re.test(text))) return false;
+  if (STRONG_CONCEPT_HINTS.some((re) => re.test(text))) return true;
   return false;
+}
+
+/** Konkrete Entity, die im eigenen Namespace bleiben darf. */
+function isConcreteEntity(
+  type: string | undefined,
+  text: string,
+): boolean {
+  const t = type ?? "";
+  if (PROTECTED_ENTITY_TYPES.has(t)) return true;
+  return CONCRETE_ENTITY_TYPES.has(t) && !looksLikeConcept(text);
 }
 
 export type Namespace = "entity" | "concept";
@@ -176,9 +210,7 @@ export function resolveCrossNamespaceCollision(params: {
   // Entscheidend ist, ob die bestehende Entity ein konkretes Objekt ist.
   // existingText sind hier die Fakten der bestehenden Entity.
   if (newKind === "concept" && existingKind === "entity") {
-    const existingIsConcrete =
-      CONCRETE_ENTITY_TYPES.has(existingType ?? "") &&
-      !looksLikeConcept(existingText);
+    const existingIsConcrete = isConcreteEntity(existingType, existingText);
     if (!existingIsConcrete) {
       return {
         action: "merge",
@@ -201,8 +233,7 @@ export function resolveCrossNamespaceCollision(params: {
   // Entscheidend ist, ob die neue Entity ein konkretes Objekt ist.
   // newText sind hier die Fakten der neuen Entity.
   if (newKind === "entity" && existingKind === "concept") {
-    const newIsConcrete =
-      CONCRETE_ENTITY_TYPES.has(newType ?? "") && !looksLikeConcept(newText);
+    const newIsConcrete = isConcreteEntity(newType, newText);
     if (!newIsConcrete) {
       return {
         action: "merge",
