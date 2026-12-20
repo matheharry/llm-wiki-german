@@ -13,6 +13,7 @@ import {
   type LLMProvider,
 } from "./provider.js";
 import { findModel } from "./catalog.js";
+import { requestUrl } from "obsidian";
 
 export interface OpenAIProviderOptions {
   apiKey?: string;
@@ -35,9 +36,12 @@ export class OpenAIProvider implements LLMProvider {
   private readonly completionsUrl: string;
   private readonly embeddingsUrl: string;
   private readonly fetchImpl: typeof globalThis.fetch;
+  /** Use Obsidian's requestUrl (no CORS) unless a fetch mock was injected. */
+  private readonly useRequestUrl: boolean;
 
   constructor(opts: OpenAIProviderOptions) {
     this.apiKey = opts.apiKey ?? "";
+    this.useRequestUrl = !opts.fetchImpl;
     this.baseUrl = normalizeBaseUrl(opts.baseUrl ?? "https://api.openai.com");
     this.modelsUrl = endpointUrl(
       this.baseUrl,
@@ -60,6 +64,22 @@ export class OpenAIProvider implements LLMProvider {
 
   async ping(signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return false;
+    if (this.useRequestUrl) {
+      try {
+        const res = await withTimeout(
+          requestUrl({
+            url: this.modelsUrl,
+            method: "GET",
+            headers: authHeaders(this.apiKey),
+            throw: false,
+          }),
+          5000,
+        );
+        return isOkStatus(res.status);
+      } catch {
+        return false;
+      }
+    }
     const internalAbort = new AbortController();
     const linkedAbort = (): void => internalAbort.abort();
     if (signal) signal.addEventListener("abort", linkedAbort, { once: true });
@@ -80,6 +100,23 @@ export class OpenAIProvider implements LLMProvider {
   }
 
   async listModels(): Promise<string[] | null> {
+    if (this.useRequestUrl) {
+      try {
+        const res = await withTimeout(
+          requestUrl({
+            url: this.modelsUrl,
+            method: "GET",
+            headers: authHeaders(this.apiKey),
+            throw: false,
+          }),
+          5000,
+        );
+        if (!isOkStatus(res.status)) return null;
+        return parseModelIds(res.json as unknown);
+      } catch {
+        return null;
+      }
+    }
     const internalAbort = new AbortController();
     const timer = setTimeout(() => internalAbort.abort(), 5000);
     try {
@@ -89,14 +126,7 @@ export class OpenAIProvider implements LLMProvider {
         signal: internalAbort.signal,
       });
       if (!response.ok) return null;
-      const json = (await response.json()) as {
-        data?: Array<{ id?: unknown }>;
-      };
-      if (!Array.isArray(json.data)) return null;
-      const ids = json.data
-        .map((entry) => entry.id)
-        .filter((id): id is string => typeof id === "string");
-      return ids.length > 0 ? ids.sort((a, b) => a.localeCompare(b)) : null;
+      return parseModelIds(await response.json());
     } catch {
       return null;
     } finally {
@@ -111,6 +141,34 @@ export class OpenAIProvider implements LLMProvider {
 
   async embed(opts: EmbedOptions): Promise<number[]> {
     if (opts.signal?.aborted) throw new LLMAbortError();
+
+    if (this.useRequestUrl) {
+      let res;
+      try {
+        res = await requestUrl({
+          url: this.embeddingsUrl,
+          method: "POST",
+          contentType: "application/json",
+          headers: authHeaders(this.apiKey),
+          body: JSON.stringify({ model: opts.model, input: opts.text }),
+          throw: false,
+        });
+      } catch (err) {
+        throw new LLMConnectError(
+          `OpenAI embeddings fetch failed: ${(err as Error).message}`,
+        );
+      }
+      if (!isOkStatus(res.status)) {
+        throw new LLMHttpError(
+          `OpenAI embeddings returned ${res.status}`,
+          res.status,
+        );
+      }
+      const json = res.json as {
+        data?: Array<{ embedding?: unknown }>;
+      };
+      return parseEmbedding(json);
+    }
 
     let response: Response;
     try {
@@ -145,19 +203,7 @@ export class OpenAIProvider implements LLMProvider {
       );
     }
 
-    const json = (await response.json()) as {
-      data?: Array<{ embedding?: unknown }>;
-    };
-    const vec = json.data?.[0]?.embedding;
-    if (
-      !Array.isArray(vec) ||
-      !vec.every((n) => typeof n === "number")
-    ) {
-      throw new LLMProtocolError(
-        "OpenAI embeddings response missing numeric embedding array",
-      );
-    }
-    return vec;
+    return parseEmbedding(await response.json());
   }
 
   complete(opts: CompletionOptions): AsyncIterable<string> {
@@ -179,9 +225,86 @@ export class OpenAIProvider implements LLMProvider {
     const apiKey = this.apiKey;
     const fetchImpl = this.fetchImpl;
     const signal = opts.signal;
+    const useRequestUrl = this.useRequestUrl;
 
     return (async function* () {
       if (signal?.aborted) throw new LLMAbortError();
+
+      // Obsidian's fetch is blocked by CORS for local servers that do not send
+      // Access-Control-Allow-Origin (e.g. FreeLLMAPI). requestUrl bypasses
+      // CORS but cannot stream, so use a regular non-streaming request.
+      if (useRequestUrl) {
+        const nonStreamBody = JSON.stringify({
+          model: opts.model,
+          stream: false,
+          temperature: opts.temperature ?? 0.1,
+          ...(legacyCompletions
+            ? { prompt: opts.system ? `${opts.system}\n\n${opts.prompt}` : opts.prompt }
+            : {
+                messages: [
+                  ...(opts.system
+                    ? [{ role: "system", content: opts.system }]
+                    : []),
+                  { role: "user", content: opts.prompt },
+                ],
+              }),
+        });
+        let res;
+        try {
+          res = await requestUrl({
+            url,
+            method: "POST",
+            contentType: "application/json",
+            headers: authHeaders(apiKey),
+            body: nonStreamBody,
+            throw: false,
+          });
+        } catch (e) {
+          if (signal?.aborted) throw new LLMAbortError();
+          throw new LLMConnectError(
+            `OpenAI fetch failed: ${(e as Error).message}`,
+          );
+        }
+        if (signal?.aborted) throw new LLMAbortError();
+        if (!isOkStatus(res.status)) {
+          const text = (res.text ?? "").trim();
+          throw new LLMHttpError(
+            `OpenAI returned ${res.status}: ${text.slice(0, 200)}`,
+            res.status,
+          );
+        }
+        let json: {
+          choices?: Array<{
+            message?: { content?: unknown };
+            text?: unknown;
+          }>;
+        };
+        try {
+          json = (res.json ?? JSON.parse(res.text)) as typeof json;
+        } catch {
+          throw new LLMProtocolError("OpenAI returned non-JSON response");
+        }
+        const choice = json.choices?.[0];
+        const content = choice?.message?.content ?? choice?.text;
+        if (typeof content === "string") {
+          if (content) yield content;
+          return;
+        }
+        if (Array.isArray(content)) {
+          for (const part of content) {
+            if (
+              part &&
+              typeof part === "object" &&
+              typeof (part as { text?: unknown }).text === "string"
+            ) {
+              const text = (part as { text: string }).text;
+              if (text) yield text;
+            }
+          }
+          return;
+        }
+        throw new LLMProtocolError("OpenAI response missing message content");
+      }
 
       let response: Response;
       try {
@@ -252,6 +375,46 @@ export class OpenAIProvider implements LLMProvider {
       }
     })();
   }
+}
+
+function parseModelIds(json: unknown): string[] | null {
+  const data = (json as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) return null;
+  const ids = data
+    .map((entry) => (entry as { id?: unknown } | null)?.id)
+    .filter((id): id is string => typeof id === "string");
+  return ids.length > 0 ? ids.sort((a, b) => a.localeCompare(b)) : null;
+}
+
+function parseEmbedding(json: unknown): number[] {
+  const vec = (json as { data?: Array<{ embedding?: unknown }> } | null)
+    ?.data?.[0]?.embedding;
+  if (!Array.isArray(vec) || !vec.every((n) => typeof n === "number")) {
+    throw new LLMProtocolError(
+      "OpenAI embeddings response missing numeric embedding array",
+    );
+  }
+  return vec;
+}
+
+function isOkStatus(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout")), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
 }
 
 function normalizeBaseUrl(raw: string): string {

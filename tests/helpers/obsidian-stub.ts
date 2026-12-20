@@ -98,6 +98,10 @@ class MarkdownRenderer {
 
 function setIcon(_el: unknown, _name: string): void {}
 
+function requestUrl(): Promise<never> {
+  return Promise.reject(new Error("requestUrl not available in tests"));
+}
+
 export {
   App,
   Setting,
@@ -111,6 +115,7 @@ export {
   SuggestModal,
   MarkdownRenderer,
   setIcon,
+  requestUrl,
   getLanguage,
   __setLanguage,
 };
