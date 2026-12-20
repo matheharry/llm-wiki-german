@@ -52,6 +52,28 @@ describe("LlmWikiPlugin embedding model selection", () => {
 
     expect(plugin.activeEmbeddingModel).toBe("text-embedding-3-small");
   });
+
+  it("allows a local Ollama embedding model independent of a cloud chat provider", () => {
+    const plugin = Object.create(LlmWikiPlugin.prototype) as LlmWikiPlugin;
+    plugin.settings = {
+      providerType: "openai",
+      embeddingProviderType: "ollama",
+      ollamaEmbeddingModel: "embeddinggemma:latest",
+    } as never;
+
+    expect(plugin.activeEmbeddingModel).toBe("embeddinggemma:latest");
+  });
+
+  it("allows a local llama.cpp embedding model independent of a cloud chat provider", () => {
+    const plugin = Object.create(LlmWikiPlugin.prototype) as LlmWikiPlugin;
+    plugin.settings = {
+      providerType: "anthropic",
+      embeddingProviderType: "llama-cpp",
+      llamaCppEmbeddingModel: "multilingual-e5-base-Q8_0",
+    } as never;
+
+    expect(plugin.activeEmbeddingModel).toBe("multilingual-e5-base-Q8_0");
+  });
 });
 
 describe("extraction language selection", () => {

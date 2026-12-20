@@ -22,6 +22,8 @@ export type QueryControllerState =
 export interface QueryControllerOptions {
   kb: KnowledgeBase;
   provider: LLMProvider;
+  /** Provider used for embeddings. Falls back to `provider` if not provided. */
+  embeddingProvider?: LLMProvider;
   model: string;
   /** Model used to build the embedding index — needed for query embedding. */
   embeddingModel?: string;
@@ -101,6 +103,7 @@ export class QueryController {
         history,
         kb: this.opts.kb,
         provider: this.opts.provider,
+        embeddingProvider: this.opts.embeddingProvider,
         model: this.currentModel,
         embeddingModel: this.opts.embeddingModel,
         folders: this.currentFolders,

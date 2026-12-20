@@ -16,6 +16,8 @@ export interface AskArgs {
   history?: readonly ChatTurn[];
   kb: KnowledgeBase;
   provider: LLMProvider;
+  /** Provider used for embeddings. Falls back to `provider` if not provided. */
+  embeddingProvider?: LLMProvider;
   model: string;
   /** Model used to build the embedding index — needed for query embedding.
    * Falls back to `model` if not provided. */
@@ -61,7 +63,7 @@ export async function* ask(args: AskArgs): AsyncIterable<AnswerEvent> {
     const queryEmbedding =
       args.queryEmbedding ??
       (await computeQueryEmbedding(
-        args.provider,
+        args.embeddingProvider ?? args.provider,
         question,
         args.embeddingIndex ?? new Map(),
         args.embeddingModel ?? args.model,

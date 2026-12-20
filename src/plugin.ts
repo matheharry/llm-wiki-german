@@ -64,6 +64,8 @@ interface LlmWikiSettings {
   version: number;
   /** Which backend to use for completion. */
   providerType: ProviderType;
+  /** Which backend to use for embeddings. "same" follows providerType. */
+  embeddingProviderType: "same" | "ollama" | "llama-cpp";
   /** API keys for cloud providers. */
   apiKeys: ApiKeys;
   /** API key for custom OpenAI-compatible providers. */
@@ -132,6 +134,7 @@ const DEFAULT_SETTINGS: LlmWikiSettings = {
   customOpenAIEmbeddingsEndpoint: "/v1/embeddings",
   customOpenAIModel: "gpt-4o-mini",
   customOpenAIEmbeddingModel: "",
+  embeddingProviderType: "same",
   ollamaUrl: "http://localhost:11434",
   ollamaModel: "gemma4:e4b-it-qat",
   ollamaEmbeddingModel: "embeddinggemma:latest",
@@ -172,6 +175,8 @@ export default class LlmWikiPlugin extends Plugin {
     url: this.settings.ollamaUrl,
     numCtx: this.settings.ollamaNumCtx,
   });
+  /** Provider used for embeddings, independent of the chat provider. */
+  embedProvider: LLMProvider = this.provider;
   /**
    * In-memory cache of the last key validation result per provider.
    * Not persisted — re-validated on each key change. Used by the settings
@@ -534,6 +539,7 @@ export default class LlmWikiPlugin extends Plugin {
       numCtx: s.ollamaNumCtx,
     });
 
+    let chatProvider: LLMProvider;
     switch (s.providerType) {
       case "openai-compatible": {
         const key = s.customOpenAIApiKey.trim();
@@ -543,7 +549,7 @@ export default class LlmWikiPlugin extends Plugin {
           s.customOpenAICompletionsEndpoint.trim() || "/v1/chat/completions";
         const embeddingsEndpoint =
           s.customOpenAIEmbeddingsEndpoint.trim() || "/v1/embeddings";
-        this.provider = baseUrl
+        chatProvider = baseUrl
           ? new OpenAIProvider({
               apiKey: key,
               baseUrl,
@@ -556,41 +562,56 @@ export default class LlmWikiPlugin extends Plugin {
       }
       case "openai": {
         const key = s.apiKeys.openai ?? "";
-        this.provider = key
+        chatProvider = key
           ? new OpenAIProvider({ apiKey: key })
           : ollama;
         break;
       }
       case "anthropic": {
         const key = s.apiKeys.anthropic ?? "";
-        this.provider = key
+        chatProvider = key
           ? new AnthropicProvider({ apiKey: key, embedProvider: ollama })
           : ollama;
         break;
       }
       case "google": {
         const key = s.apiKeys.google ?? "";
-        this.provider = key
+        chatProvider = key
           ? new GoogleProvider({ apiKey: key })
           : ollama;
         break;
       }
       case "mistral": {
         const key = s.apiKeys.mistral ?? "";
-        this.provider = key
+        chatProvider = key
           ? new MistralProvider({ apiKey: key })
           : ollama;
         break;
       }
       case "llama-cpp": {
-        this.provider = new LlamaCppProvider({
+        chatProvider = new LlamaCppProvider({
           url: s.llamaCppUrl,
           numCtx: s.llamaCppNumCtx,
         });
         break;
       }
       default:
-        this.provider = ollama;
+        chatProvider = ollama;
+    }
+    this.provider = chatProvider;
+
+    switch (s.embeddingProviderType) {
+      case "ollama":
+        this.embedProvider = ollama;
+        break;
+      case "llama-cpp":
+        this.embedProvider = new LlamaCppProvider({
+          url: s.llamaCppUrl,
+          numCtx: s.llamaCppNumCtx,
+        });
+        break;
+      default:
+        this.embedProvider = chatProvider;
     }
   }
 
@@ -624,6 +645,12 @@ export default class LlmWikiPlugin extends Plugin {
   }
 
   get activeEmbeddingModel(): string {
+    if (this.settings.embeddingProviderType === "ollama") {
+      return this.settings.ollamaEmbeddingModel || EMBEDDING_MODEL;
+    }
+    if (this.settings.embeddingProviderType === "llama-cpp") {
+      return this.settings.llamaCppEmbeddingModel || EMBEDDING_MODEL;
+    }
     if (this.settings.providerType === "openai-compatible") {
       if (!this.hasCustomOpenAIBaseUrl()) {
         return this.settings.ollamaEmbeddingModel || EMBEDDING_MODEL;
@@ -672,7 +699,7 @@ export default class LlmWikiPlugin extends Plugin {
         }
         const index = await buildEmbeddingIndex({
           kb: this.kb,
-          provider: this.provider,
+          provider: this.embedProvider,
           model: this.activeEmbeddingModel,
           cache: this.embeddingsCache,
           onProgress,
@@ -907,10 +934,9 @@ export default class LlmWikiPlugin extends Plugin {
       kb: this.kb,
       provider: this.provider,
       providerLabel: this.settings.providerType,
+      embeddingProvider: this.embedProvider,
       embedFallbackProvider:
-        this.settings.providerType === "anthropic"
-          ? new OllamaProvider({ url: this.settings.ollamaUrl })
-          : undefined,
+        this.embedProvider !== this.provider ? this.embedProvider : undefined,
       model: this.activeModel,
       embeddingModel: this.activeEmbeddingModel,
       folders: this.settings.queryFolders,

@@ -5,6 +5,7 @@ import { buildQuerySection } from "./query-section.js";
 import { renderCloudSection } from "./cloud-section.js";
 import { renderIndexingSection } from "./indexing-section.js";
 import { renderModelsSection } from "./models-section.js";
+import { renderEmbeddingSection } from "./embedding-section.js";
 
 export class LlmWikiSettingsTab extends PluginSettingTab {
   private readonly plugin: LlmWikiPlugin;
@@ -37,6 +38,10 @@ export class LlmWikiSettingsTab extends PluginSettingTab {
     });
 
     renderModelsSection(containerEl, this.plugin, {
+      rerender: () => this.display(),
+    });
+
+    renderEmbeddingSection(containerEl, this.plugin, {
       rerender: () => this.display(),
     });
 

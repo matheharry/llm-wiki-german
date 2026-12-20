@@ -1,7 +1,6 @@
 import { Setting } from "obsidian";
 import type LlmWikiPlugin from "../../plugin.js";
 import type { ExtractionLanguageSetting } from "../../plugin.js";
-import { ReindexConfirmationModal } from "../modal/reindex-modal.js";
 
 export interface IndexingSectionHandlers {
   onIndexAll: () => void;
@@ -48,28 +47,6 @@ export function renderIndexingSection(
             plugin.rebuildProvider();
           });
       });
-
-    new Setting(containerEl)
-      .setName("Ollama Embedding-Modell")
-      .setDesc("Lokales Modell zur Vektorisierung für die semantische Suche (z. B. embeddinggemma:latest). Standard: embeddinggemma:latest")
-      .addText((text) => {
-        let prevValue = plugin.settings.ollamaEmbeddingModel;
-        text
-          .setPlaceholder("embeddinggemma:latest")
-          .setValue(plugin.settings.ollamaEmbeddingModel)
-          .onChange(async (value) => {
-            plugin.settings.ollamaEmbeddingModel = value.trim() || "nomic-embed-text";
-            await plugin.saveSettings();
-          });
-
-        text.inputEl.addEventListener("blur", () => {
-          const currentValue = plugin.settings.ollamaEmbeddingModel;
-          if (currentValue !== prevValue) {
-            prevValue = currentValue;
-            new ReindexConfirmationModal(plugin.app, plugin, currentValue).open();
-          }
-        });
-      });
   }
 
   // ── Llama.cpp Settings ──
@@ -102,28 +79,6 @@ export function renderIndexingSection(
             await plugin.saveSettings();
             plugin.rebuildProvider();
           });
-      });
-
-    new Setting(containerEl)
-      .setName("Llama.cpp Embedding-Modell")
-      .setDesc("Name des Embedding-Modells (falls der Server mit --embeddings gestartet wurde). Standard: leer (nutzt Completion-Modell)")
-      .addText((text) => {
-        let prevValue = plugin.settings.llamaCppEmbeddingModel;
-        text
-          .setPlaceholder("Llama-Modellname")
-          .setValue(plugin.settings.llamaCppEmbeddingModel)
-          .onChange(async (value) => {
-            plugin.settings.llamaCppEmbeddingModel = value.trim();
-            await plugin.saveSettings();
-          });
-
-        text.inputEl.addEventListener("blur", () => {
-          const currentValue = plugin.settings.llamaCppEmbeddingModel;
-          if (currentValue !== prevValue) {
-            prevValue = currentValue;
-            new ReindexConfirmationModal(plugin.app, plugin, currentValue).open();
-          }
-        });
       });
   }
 

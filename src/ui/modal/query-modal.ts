@@ -43,6 +43,8 @@ export interface QueryModalArgs {
   app: App;
   kb: KnowledgeBase;
   provider: LLMProvider;
+  /** Provider used for embeddings (may differ from `provider`). */
+  embeddingProvider?: LLMProvider;
   /** Human label for the active provider (e.g. "ollama", "openai"). */
   providerLabel: string;
   /**
@@ -698,6 +700,7 @@ export class QueryModal extends Modal {
     return new QueryController({
       kb: this.args.kb,
       provider: this.args.provider,
+      embeddingProvider: this.args.embeddingProvider,
       model: this.currentModel,
       embeddingModel: this.args.embeddingModel,
       folders: this.currentFolders,
