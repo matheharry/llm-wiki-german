@@ -744,11 +744,23 @@ export default class LlmWikiPlugin extends Plugin {
       const target =
         this.settings.providerType === "ollama"
           ? `Ollama at ${this.settings.ollamaUrl}`
-          : `${this.settings.providerType} API`;
-      new Notice(`LLM Wiki: ${target} nicht erreichbar. Überprüfe die Verbindung und versuchen es erneut.`);
+          : this.settings.providerType === "openai-compatible"
+            ? `OpenAI-kompatibler Anbieter at ${this.settings.customOpenAIBaseUrl}`
+            : `${this.settings.providerType} API`;
+      const hint =
+        this.settings.providerType === "openai-compatible"
+          ? " Prüfe Basis-URL und API-Schlüssel (z. B. benötigt FreeLLMAPI den Unified Key)."
+          : "";
+      new Notice(`LLM Wiki: ${target} nicht erreichbar.${hint}`);
       return;
     }
-    if (this.provider.listModels) {
+    // Custom OpenAI-kompatible Gateways (z. B. FreeLLMAPI) accept virtual or
+    // alias models such as "auto" that /v1/models may list differently or not
+    // at all. Do not block extraction on the listing for those providers.
+    if (
+      this.provider.listModels &&
+      this.settings.providerType !== "openai-compatible"
+    ) {
       const models = await this.provider.listModels();
       if (models && !models.includes(this.activeModel)) {
         const hint =

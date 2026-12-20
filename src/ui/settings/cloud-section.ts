@@ -97,7 +97,7 @@ export function renderCloudSection(
 
     new Setting(containerEl)
       .setName("API-Schlüssel")
-      .setDesc("Optional für selbst gehostete Anbieter. Wird lokal in der Datei data.json dieses Vaults gespeichert.")
+      .setDesc("Für die meisten Cloud-Anbieter erforderlich. Manche lokalen Router (z. B. FreeLLMAPI) verlangen ebenfalls einen Schlüssel. Wird lokal in der Datei data.json dieses Vaults gespeichert.")
       .addText((text) =>
         text
           .setPlaceholder("API-Schlüssel einfügen\u2026")

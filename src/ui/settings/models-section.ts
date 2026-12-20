@@ -6,7 +6,6 @@
 import { App, Setting, SuggestModal } from "obsidian";
 import type LlmWikiPlugin from "../../plugin.js";
 import { completionModels, type CatalogEntry } from "../../llm/catalog.js";
-import type { CloudProvider } from "../../llm/catalog.js";
 import { openModelPicker } from "../modal/model-picker.js";
 
 export interface ModelsSectionHandlers {
@@ -64,9 +63,25 @@ export function renderModelsSection(
           });
         }),
       );
+  } else if (pt === "openai-compatible") {
+    // Custom OpenAI-compatible provider: free text model name, since the
+    // gateway may offer virtual models (e.g. FreeLLMAPI's "auto") that do not
+    // fit the cloud catalog.
+    new Setting(containerEl)
+      .setName("Modell")
+      .setDesc(`Aktuell: ${plugin.settings.customOpenAIModel || "(keines)"}`)
+      .addText((text) =>
+        text
+          .setPlaceholder("Name des Modells, z. B. auto")
+          .setValue(plugin.settings.customOpenAIModel)
+          .onChange(async (value) => {
+            plugin.settings.customOpenAIModel = value.trim();
+            await plugin.saveSettings();
+          }),
+      );
   } else {
     // Cloud provider: pick from catalog
-    const cloudProvider = pt as CloudProvider;
+    const cloudProvider = pt;
     const current = plugin.settings.cloudModel || "(keines)";
 
     new Setting(containerEl)
