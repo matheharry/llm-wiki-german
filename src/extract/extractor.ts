@@ -5,7 +5,11 @@ import type {
   SourceOrigin,
 } from "../core/types.js";
 import { exportVocabulary } from "../core/vocabulary.js";
-import { LLMHttpError, type LLMProvider } from "../llm/provider.js";
+import {
+  LLMAbortError,
+  LLMHttpError,
+  type LLMProvider,
+} from "../llm/provider.js";
 import { DEFAULT_CHAR_LIMIT } from "./defaults.js";
 import { splitIntoChunks, type Chunk } from "./chunker.js";
 import { buildExtractionPrompt } from "./prompts.js";
@@ -69,6 +73,9 @@ export interface ExtractFileArgs {
   /** Context window size used for the request (Ollama num_ctx). The
    *  extraction prompt is sized so vocabulary + content fit into it. */
   numCtx?: number;
+  /** Wait times in ms between retries after transient gateway errors
+   *  (502/503/504). Defaults to DEFAULT_RETRY_DELAYS_MS. */
+  retryDelaysMs?: number[];
   /** Called while a chunk is being extracted so callers can show live
    *  progress (chunk index and streamed characters). */
   onProgress?: (progress: {
@@ -94,6 +101,10 @@ const CHARS_PER_TOKEN_ESTIMATE = 2.5;
 const MIN_VOCAB_CHARS = 1200;
 /** Do not split a chunk further below this many characters on retry. */
 const MIN_CONTENT_CHARS = 500;
+/** HTTP statuses that mean the provider or gateway timed out. */
+const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+/** Wait times between retries on transient gateway errors. */
+const DEFAULT_RETRY_DELAYS_MS = [1500, 3000];
 /** Maximum recursion depth when retrying an over-long prompt. */
 const MAX_CONTEXT_SPLIT_DEPTH = 4;
 
@@ -119,6 +130,35 @@ function isContextLengthError(e: unknown): boolean {
   if (!(e instanceof LLMHttpError)) return false;
   if (e.status !== 400) return false;
   return /context|prompt.*(long|length)|too long/i.test(e.message);
+}
+
+/** Wait `ms` milliseconds, but stop early when the caller aborts. */
+function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new LLMAbortError());
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new LLMAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Does this error mean the provider or gateway did not answer in time? */
+function isTransientProviderError(e: unknown): e is LLMHttpError {
+  return (
+    e instanceof LLMHttpError &&
+    e.status !== null &&
+    TRANSIENT_STATUSES.has(e.status)
+  );
 }
 
 /** Split a chunk in half for a context-overflow retry. */
@@ -425,29 +465,48 @@ export async function extractFile(
     });
 
     let raw = "";
-    try {
-      for await (const piece of args.provider.complete({
-        prompt,
-        system: EXTRACTION_SYSTEM_PROMPT,
-        model: args.model,
-        signal: args.signal,
-      })) {
-        raw += piece;
-        reportProgress(chunkNo, chunkTotal, raw.length);
-      }
-    } catch (e) {
-      if (
-        isContextLengthError(e) &&
-        text.length > MIN_CONTENT_CHARS &&
-        depth < MAX_CONTEXT_SPLIT_DEPTH
-      ) {
-        const parts = splitForRetry(text);
-        for (const part of parts) {
-          await processChunk(part, depth + 1, chunkNo, chunkTotal);
+    const retryDelays = args.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+    for (let attempt = 0; ; attempt++) {
+      raw = "";
+      try {
+        for await (const piece of args.provider.complete({
+          prompt,
+          system: EXTRACTION_SYSTEM_PROMPT,
+          model: args.model,
+          signal: args.signal,
+        })) {
+          raw += piece;
+          reportProgress(chunkNo, chunkTotal, raw.length);
         }
-        return;
+        break;
+      } catch (e) {
+        if (
+          isContextLengthError(e) &&
+          text.length > MIN_CONTENT_CHARS &&
+          depth < MAX_CONTEXT_SPLIT_DEPTH
+        ) {
+          const parts = splitForRetry(text);
+          for (const part of parts) {
+            await processChunk(part, depth + 1, chunkNo, chunkTotal);
+          }
+          return;
+        }
+        if (isTransientProviderError(e)) {
+          const delay = retryDelays[attempt];
+          if (delay !== undefined && !args.signal?.aborted) {
+            await waitMs(delay, args.signal);
+            reportProgress(chunkNo, chunkTotal, 0, true);
+            continue;
+          }
+          const tries = attempt + 1;
+          throw new LLMHttpError(
+            `Der Anbieter hat nicht geantwortet (HTTP ${e.status} nach ${tries} ${tries === 1 ? "Versuch" : "Versuchen"}). ` +
+              `Bitte später erneut versuchen oder ein anderes Modell in den Einstellungen wählen. Ursache: ${e.message}`,
+            e.status,
+          );
+        }
+        throw e;
       }
-      throw e;
     }
 
     const parsed = parseExtraction(raw);

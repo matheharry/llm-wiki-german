@@ -290,6 +290,91 @@ describe("extractFile", () => {
     expect(kb.isProcessed("retry.md")).toBe(true);
   });
 
+  it("retries extraction after transient gateway errors 502/503/504", async () => {
+    const kb = new KnowledgeBase();
+    let calls = 0;
+    const provider: LLMProvider = {
+      async *complete(_opts: CompletionOptions): AsyncIterable<string> {
+        calls++;
+        if (calls === 1) {
+          throw new LLMHttpError("OpenAI returned 502: timeout", 502);
+        }
+        if (calls === 2) {
+          throw new LLMHttpError("OpenAI returned 504: timeout", 504);
+        }
+        yield HAPPY_JSON;
+      },
+      embed(_opts: EmbedOptions): Promise<number[]> {
+        return Promise.resolve([]);
+      },
+      ping(): Promise<boolean> {
+        return Promise.resolve(true);
+      },
+      showModel(): Promise<{ contextLength: number | null }> {
+        return Promise.resolve({ contextLength: 8192 });
+      },
+    };
+
+    const result = await extractFile({
+      provider,
+      kb,
+      file: {
+        path: "gateway.md",
+        content: "Alan Watts wrote about Zen.",
+        mtime: 11,
+        contentHash: "gateway-hash",
+        origin: "user-note",
+      },
+      model: "auto",
+      retryDelaysMs: [0, 0],
+    });
+
+    expect(result).not.toBeNull();
+    expect(calls).toBe(3);
+    expect(kb.getEntity("Alan Watts")).toBeDefined();
+  });
+
+  it("throws a clear message after transient errors exhaust the retries", async () => {
+    const kb = new KnowledgeBase();
+    let calls = 0;
+    const provider: LLMProvider = {
+      async *complete(_opts: CompletionOptions): AsyncIterable<string> {
+        calls++;
+        if (calls > 0) {
+          throw new LLMHttpError("OpenAI returned 503: no upstream", 503);
+        }
+        yield "";
+      },
+      embed(_opts: EmbedOptions): Promise<number[]> {
+        return Promise.resolve([]);
+      },
+      ping(): Promise<boolean> {
+        return Promise.resolve(true);
+      },
+      showModel(): Promise<{ contextLength: number | null }> {
+        return Promise.resolve({ contextLength: 8192 });
+      },
+    };
+
+    await expect(
+      extractFile({
+        provider,
+        kb,
+        file: {
+          path: "down.md",
+          content: "Alan Watts wrote about Zen.",
+          mtime: 12,
+          contentHash: "down-hash",
+          origin: "user-note",
+        },
+        model: "auto",
+        retryDelaysMs: [0, 0],
+      }),
+    ).rejects.toThrow(/Anbieter hat nicht geantwortet \(HTTP 503 nach 3 Versuchen\)/);
+    expect(calls).toBe(3);
+    expect(kb.isProcessed("down.md")).toBe(false);
+  });
+
   it("trims the vocabulary so the prompt stays within numCtx", async () => {
     const kb = new KnowledgeBase();
     for (let i = 0; i < 300; i++) {
